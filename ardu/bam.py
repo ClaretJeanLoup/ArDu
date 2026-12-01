@@ -16,7 +16,6 @@ from typing import NamedTuple
 import numpy as np
 import pandas as pd
 import pysam
-from tqdm import tqdm
 
 
 # ---------------------------------------------------------------------------
@@ -138,6 +137,48 @@ def depth_array(
         read_callback=passes_read_filters,
     )
     return np.sum(np.array(acgt), axis=0)
+
+
+# Regions closer than this are read together. On a spinning disk each read costs a seek
+# (about 10 ms); on the 2,799 PipPop regions, 1 kb took a bam from 18.4 s to 10.7 s and
+# 5 kb from 18.4 s to 12.1 s (the extra bases read cost more than the seeks saved).
+MERGE_GAP = 1000
+
+
+def region_depths(
+    samfile: pysam.AlignmentFile,
+    regions: list[tuple[str, int, int]],
+    gap: int = MERGE_GAP,
+) -> list[np.ndarray]:
+    """Per-base depth of each ``(chrom, start, end)`` region (0-based), as :func:`depth_array`.
+
+    Regions less than *gap* bp apart (overlapping ones included) are read in one
+    go and the depth is sliced back into each region, so every region gets the
+    same values as when read on its own.
+    """
+    out: list[np.ndarray] = [np.zeros(0, dtype=np.int64)] * len(regions)
+    order = sorted(range(len(regions)), key=lambda i: regions[i])
+    groups: list[list[int]] = []
+    for i in order:
+        chrom, start, end = regions[i]
+        if groups:
+            last = regions[groups[-1][0]]
+            g_end = max(regions[j][2] for j in groups[-1])
+            if last[0] == chrom and start - g_end <= gap:
+                groups[-1].append(i)
+                continue
+        groups.append([i])
+    for group in groups:
+        chrom = regions[group[0]][0]
+        length = samfile.get_reference_length(chrom)
+        g_start = max(0, min(regions[i][1] for i in group))
+        g_end = min(length, max(regions[i][2] for i in group))
+        depth = depth_array(samfile, chrom, g_start, g_end)
+        for i in group:
+            start, end = max(0, regions[i][1]), min(length, regions[i][2])
+            if end > start:
+                out[i] = depth[start - g_start:end - g_start]
+    return out
 
 
 def depth_over_region(bam_file: str, region: str) -> list[tuple[int, int]]:
@@ -335,22 +376,20 @@ def calculate_coverage_stats(
         Columns: ``locus``, ``mean``, ``median``, ``sd``, ``coveredbases``,
         ``pct_mincov``.
         Numeric values where coverage data exists; the string ``"NA"``
-        otherwise.
+        otherwise. Raises RuntimeError when the bam cannot be read.
     """
     data_list: list[dict] = []
     try:
         with pysam.AlignmentFile(bam_file, "rb") as samfile:
-            for name, region_list in tqdm(
-                regions.items(),
-                total=len(regions),
-                desc="Processing targets",
-            ):
+            keys = [(name, region) for name, region_list in regions.items()
+                    for region in region_list if region]
+            depths = dict(zip(keys, region_depths(samfile, [parse_region(r) for _, r in keys])))
+            for name, region_list in regions.items():
                 per_region = []
                 for region in region_list:
                     if not region:
                         continue
-                    chrom, start, end = parse_region(region)
-                    depth = depth_array(samfile, chrom, start, end)
+                    depth = depths[(name, region)]
                     per_region.append(depth)
                     if region_stats is not None:
                         region_stats.append({
@@ -388,7 +427,7 @@ def calculate_coverage_stats(
                     }
                 )
     except Exception as exc:
-        print(f"Error processing BAM file {bam_file}: {exc}")
-        return pd.DataFrame()
+        # raised rather than returned empty, so the caller reports the bam as failed
+        raise RuntimeError(f"could not read {bam_file}: {exc}") from exc
 
     return pd.DataFrame(data_list)

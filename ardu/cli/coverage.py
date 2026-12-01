@@ -18,7 +18,9 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 import numpy as np
 import pandas as pd
 import pysam
+from tqdm import tqdm
 
+from ardu import checkpoint
 from ardu.bam import (
     calculate_coverage_stats,
     calculate_indel_counts,
@@ -132,9 +134,14 @@ def register(subparsers) -> None:
     parser.add_argument("--ci-seed", type=int, default=1,
                         help="Random seed of the RCN bootstrap. Default=1.")
 
-    # Parallelism
+    # Parallelism and resuming
     parser.add_argument("-t", "--threads", type=int, default=1,
                         help="Number of parallel BAM processing workers. Default=1.")
+    parser.add_argument("--resume", metavar="RUN_FOLDER",
+                        help="Resume an interrupted run in this ArDuRun folder: bams with a "
+                             "checkpoint are not read again, the others (including those that "
+                             "failed) are processed, then all tables and figures are written. "
+                             "Refused if the options differ from the first run.")
 
     # Plotting
     parser.add_argument("--plot", type=str, default=None,
@@ -430,7 +437,6 @@ def _process_one_bam(
     bam_file, args, regions_dict, plot_intervals_cache, output_dir = args_tuple
     configure_read_filters(args.min_mapq, args.min_baseq)
     bam_name = os.path.basename(bam_file).removesuffix(".bam")
-    print(f"Processing {bam_name}")
 
     depth_arrays = {} if args.rcn_ci > 0 else None
     region_stats: list[dict] = []
@@ -546,37 +552,26 @@ def _run_parallel(
     regions_dict: dict,
     plot_intervals_cache: dict | None,
     output_dir: str,
-    coverage_dfs: list,
-    breakpoints_data: list,
-    pooled_depth: dict,
-    probe_profiles_all: dict,
-    region_qc: list,
+    keep,
+    failed: dict,
+    progress: tqdm,
 ) -> None:
-    """Distribute per-BAM work across a ``ProcessPoolExecutor``."""
-    work_items = [
-        (bam_file, args, regions_dict, plot_intervals_cache, output_dir)
-        for bam_file in bam_files
-    ]
-
+    """Distribute per-BAM work across a ``ProcessPoolExecutor``; each result is passed to
+    *keep* as soon as it is done, failures are recorded in *failed*, and *progress* advances."""
     with ProcessPoolExecutor(max_workers=args.threads) as executor:
         futures = {
-            executor.submit(_process_one_bam, item): item[0]
-            for item in work_items
+            executor.submit(_process_one_bam,
+                            (bam_file, args, regions_dict, plot_intervals_cache, output_dir)): bam_file
+            for bam_file in bam_files
         }
-        for future in futures:  # as_completed preserves error propagation
+        for future in as_completed(futures):
             bam_file = futures[future]
             try:
-                bam_name, cov_df, bkps, pd_dict, pp_dict, reg = future.result()
-                region_qc.extend(reg)
-                if cov_df is not None:
-                    coverage_dfs.append(cov_df)
-                breakpoints_data.extend(bkps)
-                for locus, entries in pd_dict.items():
-                    pooled_depth.setdefault(locus, []).extend(entries)
-                for locus, sample_profiles in pp_dict.items():
-                    probe_profiles_all.setdefault(locus, {}).update(sample_profiles)
+                keep(bam_file, future.result())
             except Exception as exc:
-                print(f"ERROR processing {bam_file}: {exc}")
+                tqdm.write(f"ERROR processing {bam_file}: {exc}")
+                failed[bam_file] = str(exc)
+            progress.update()
 
 
 # ---------------------------------------------------------------------------
@@ -694,13 +689,23 @@ def _add_run_time(cov_out: str, elapsed: float) -> None:
 NORM_RANDOM = "norm_random"
 
 
-def _set_normalisation(args, regions_dict, output_dir: str, out_name: str) -> tuple[str, dict | None]:
+def _set_normalisation(args, regions_dict, output_dir: str, out_name: str,
+                       saved_note: str | None = None) -> tuple[str, dict | None]:
     """Add the normalisation regions to *regions_dict*, point ``args.norm`` at them, check GC.
 
     Returns a one-line description of the normalisation for the coverage header, and the
-    GC of each locus (None without ``--fasta``).
+    GC of each locus (None without ``--fasta``). On a resume (*saved_note* given), random
+    windows are read back from the run's ``_norm_windows.bed`` instead of drawn again.
     """
-    if args.norm_random is not None:
+    bed = os.path.join(output_dir, f"{out_name}_norm_windows.bed")
+    if args.norm_random is not None and saved_note is not None:
+        if not os.path.isfile(bed):
+            sys.exit(f"Cannot resume: {bed} is missing.")
+        regions_dict[NORM_RANDOM] = get_regions(bed)[NORM_RANDOM]
+        args.norm = NORM_RANDOM
+        note = saved_note
+        print(f"Normalisation windows read from {bed}")
+    elif args.norm_random is not None:
         if not args.fasta:
             sys.exit("--norm-random needs --fasta to draw the windows.")
         if NORM_RANDOM in regions_dict:
@@ -731,7 +736,6 @@ def _set_normalisation(args, regions_dict, output_dir: str, out_name: str) -> tu
         if len(windows) < args.norm_random:
             print(f"Warning: only {len(windows)} of {args.norm_random} normalisation windows "
                   "matched; the genome has few windows of this GC.")
-        bed = os.path.join(output_dir, f"{out_name}_norm_windows.bed")
         write_windows_bed(bed, windows, NORM_RANDOM)
         print(f"Normalisation windows saved to {bed}")
         regions_dict[NORM_RANDOM] = [f"{c}:{s + 1}-{e}" for c, s, e in windows]
@@ -783,29 +787,45 @@ def run(args) -> None:
     """Entry point for ``ardu coverage``."""
     start_time = time.time()
     configure_read_filters(args.min_mapq, args.min_baseq)
-    date_str = time.strftime("%Y-%m-%d")
-    ArDuBase = os.path.splitext(os.path.basename(args.outfile))[0]
-    ArDuBaseRun = f"{ArDuBase}-{date_str}"
-    # the run folder goes next to the -o prefix, so -o can point to another directory
-    out_parent = os.path.dirname(args.outfile)
-    out_name = os.path.basename(args.outfile)
-    if out_parent and not os.path.isdir(out_parent):
-        sys.exit(f"Output directory does not exist: {out_parent}")
-    # a rerun with the same prefix on the same day gets a numbered suffix instead of overwriting
-    output_dir = os.path.join(out_parent, f"ArDuRun-{ArDuBaseRun}")
-    k = 2
-    while os.path.exists(output_dir):
-        output_dir = os.path.join(out_parent, f"ArDuRun-{ArDuBaseRun}_{k}")
-        k += 1
-    output_dir += "/"
-    os.makedirs(output_dir)
-    print(f"Output directory: {output_dir}")
+    settings = checkpoint.run_settings(args)    # before args.norm is resolved
+    saved_note = None
+    if args.resume:
+        output_dir = os.path.join(args.resume, "")
+        try:
+            saved = checkpoint.read_settings(output_dir)
+        except FileNotFoundError as exc:
+            sys.exit(str(exc))
+        differ = checkpoint.settings_differences(saved["settings"], settings)
+        if differ:
+            sys.exit("Cannot resume: these options differ from the first run: " + ", ".join(differ))
+        out_name, saved_note = saved["out_name"], saved["norm_note"]
+        print(f"Resuming the run in {output_dir}")
+    else:
+        date_str = time.strftime("%Y-%m-%d")
+        ArDuBase = os.path.splitext(os.path.basename(args.outfile))[0]
+        ArDuBaseRun = f"{ArDuBase}-{date_str}"
+        # the run folder goes next to the -o prefix, so -o can point to another directory
+        out_parent = os.path.dirname(args.outfile)
+        out_name = os.path.basename(args.outfile)
+        if out_parent and not os.path.isdir(out_parent):
+            sys.exit(f"Output directory does not exist: {out_parent}")
+        # a rerun with the same prefix on the same day gets a numbered suffix instead of overwriting
+        output_dir = os.path.join(out_parent, f"ArDuRun-{ArDuBaseRun}")
+        k = 2
+        while os.path.exists(output_dir):
+            output_dir = os.path.join(out_parent, f"ArDuRun-{ArDuBaseRun}_{k}")
+            k += 1
+        output_dir += "/"
+        os.makedirs(output_dir)
+        print(f"Output directory: {output_dir}")
 
     with open(args.bam) as fh:
-        bam_files = fh.read().splitlines()
+        bam_files = [line.strip() for line in fh if line.strip()]
 
     regions_dict = get_regions(args.region)
-    norm_note, gc_by_locus = _set_normalisation(args, regions_dict, output_dir, out_name)
+    norm_note, gc_by_locus = _set_normalisation(args, regions_dict, output_dir, out_name, saved_note)
+    if not args.resume:
+        checkpoint.write_settings(output_dir, settings, out_name, norm_note)
 
     plot_intervals_cache = None
     if getattr(args, "plot_interval", None):
@@ -824,27 +844,46 @@ def run(args) -> None:
     # ------------------------------------------------------------------
     # Per-BAM processing (serial or parallel)
     # ------------------------------------------------------------------
-    if getattr(args, "threads", 1) > 1:
-        _run_parallel(
-            bam_files, args, regions_dict, plot_intervals_cache, output_dir,
-            coverage_dfs, breakpoints_data, pooled_depth, probe_profiles_all, region_qc,
-        )
-    else:
-        for bam_file in bam_files:
-            try:
-                _, cov_df, bkps, pd_dict, pp_dict, reg = _process_one_bam(
-                    (bam_file, args, regions_dict, plot_intervals_cache, output_dir)
-                )
-                region_qc.extend(reg)
-                if cov_df is not None:
-                    coverage_dfs.append(cov_df)
-                breakpoints_data.extend(bkps)
-                for locus, entries in pd_dict.items():
-                    pooled_depth.setdefault(locus, []).extend(entries)
-                for locus, sample_profiles in pp_dict.items():
-                    probe_profiles_all.setdefault(locus, {}).update(sample_profiles)
-            except Exception as exc:
-                print(f"{bam_file}: {exc}")
+    results: dict[str, tuple] = {}
+    for bam_file, bam_name in zip(bam_files, bam_names_without_ext):
+        saved = checkpoint.load(output_dir, bam_file, bam_name)
+        if saved is not None:
+            results[bam_file] = saved
+    todo = [b for b in bam_files if b not in results]
+    if args.resume:
+        print(f"{len(results)} bams already done, {len(todo)} to process")
+    failed: dict[str, str] = {}
+
+    def keep(bam_file, result):
+        checkpoint.save(output_dir, bam_file, result)
+        results[bam_file] = result
+
+    with tqdm(total=len(todo), desc="bams", unit="bam") as progress:
+        if getattr(args, "threads", 1) > 1:
+            _run_parallel(todo, args, regions_dict, plot_intervals_cache, output_dir, keep, failed, progress)
+        else:
+            for bam_file in todo:
+                try:
+                    keep(bam_file, _process_one_bam(
+                        (bam_file, args, regions_dict, plot_intervals_cache, output_dir)))
+                except Exception as exc:
+                    tqdm.write(f"ERROR processing {bam_file}: {exc}")
+                    failed[bam_file] = str(exc)
+                progress.update()
+
+    # gathered in the order of the bam list, so a resumed or parallel run writes the same tables
+    for bam_file in bam_files:
+        if bam_file not in results:
+            continue
+        _, cov_df, bkps, pd_dict, pp_dict, reg = results[bam_file]
+        region_qc.extend(reg)
+        if cov_df is not None:
+            coverage_dfs.append(cov_df)
+        breakpoints_data.extend(bkps)
+        for locus, entries in pd_dict.items():
+            pooled_depth.setdefault(locus, []).extend(entries)
+        for locus, sample_profiles in pp_dict.items():
+            probe_profiles_all.setdefault(locus, {}).update(sample_profiles)
 
     # ------------------------------------------------------------------
     # Pooled plots (after all BAMs processed)
@@ -997,6 +1036,16 @@ def run(args) -> None:
                                      os.path.join(output_dir, f"{out_name}_region_qc.tsv"))
     if coverage_dfs:
         _qc_plots(region_df, combined_df, gc_by_locus, args, output_dir, out_name)
+
+    failed_out = os.path.join(output_dir, f"{out_name}_failed_bams.txt")
+    if failed:
+        with open(failed_out, "w") as fh:
+            fh.writelines(f"{b}\n" for b in bam_files if b in failed)
+        print(f"Warning: {len(failed)} of {len(bam_files)} bams could not be read and are missing "
+              f"from the tables; they are listed in {failed_out}. Run the same command with "
+              f"--resume {output_dir} to retry them.")
+    elif os.path.exists(failed_out):
+        os.remove(failed_out)
 
     elapsed = round(time.time() - start_time, 1)
     if coverage_dfs:
