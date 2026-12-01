@@ -223,6 +223,13 @@ ardu coverage -b bamlist.txt -n reference -r ace1.bed -o AgambR \
   --breakpoint ruptures
 ```
 
+### Resuming an interrupted run
+The result of each bam is saved in `checkpoints/` of the run folder as soon as it is done. If the run is killed, or some bams could not be read (they are listed in `<prefix>_failed_bams.txt` and in a warning at the end), run the same command with `--resume` and the run folder:
+```bash
+ardu coverage -b bamlist.txt -n reference -r ace1.bed -o AgambR --resume ArDuRun-AgambR-2026-11-18
+```
+Bams with a checkpoint are not read again; the others are processed, then all tables and figures are written as in a single run (same tables, in the order of the bam list). The options are saved in `run_settings.json` (input files by content), and a resume is refused if any option that changes the result of a bam differs; `-t`, `--warn-zero`, `--gc-warn` and `--mutation` may change. With `--norm-random`, the windows of `_norm_windows.bed` are reused. `--mutation` counts are read again from every bam at the end of each run.
+
 ### Arguments
 
 | Argument | Description | Default |
@@ -256,6 +263,7 @@ ardu coverage -b bamlist.txt -n reference -r ace1.bed -o AgambR \
 | `--ci-seed` | Random seed of the bootstrap. | `1` |
 | **Parallelism** | | |
 | `-t, --threads` | Number of parallel bam processing workers. | `1` |
+| `--resume` | Run folder of an interrupted run to complete (see above). | `None` |
 | **Plotting** | | |
 | `--plot` | Produce per-sample plots. Accepts: png, jpeg, jpg, pdf, svg, eps. | `None` |
 | `--plot-threshold` | Minimum normalised coverage to trigger plotting. | `1.4` |
@@ -542,6 +550,8 @@ All outputs from `ardu coverage` are written to a timestamped directory. A secon
 |---|---|
 | `*_coverage.tsv` | Per-locus coverage statistics, one semicolon-packed field per sample. Format: `uDoC;sdDoC;medDoC;CovBases;PctMinCov;RCN`, followed by `;RCN_low;RCN_high` with `--rcn-ci`. PctMinCov is the percentage of the locus bases at `--min-cov` or more. The `# Format:` header line names the fields; `ardu parse` and `ardu genotype` find them by name, so files from before PctMinCov still work. RCN is written with 4 decimals. The header gives the date and the run time. |
 | `*_qc_zero_depth.png` | Per locus, the % of bases at depth 0 in each sample (dot, with the median) and the number of samples with more than 0, 10 and 50% at depth 0. Made with two samples or more; random normalisation windows left out. |
+| `*_failed_bams.txt` | Bams that could not be read in this run (missing from the tables); `--resume` retries them. |
+| `checkpoints/`, `run_settings.json` | The result of each bam and the options of the run, read by `--resume`. |
 | `*_qc_gc.png` | Per locus, the GC difference from the normalisation against the spread of RCN across samples (SD of log2 RCN): a locus far in GC tends to have a noisier RCN, as does a real CNV. Made with `--fasta` and two samples or more. |
 | `*_region_qc.tsv` | One row per sample and region of each locus, the normalisation locus included but not the random windows of `--norm-random`: length, percentage of bases at depth 0 and at `--min-cov` or more, and the `uncovered` flag (`--warn-zero`). |
 | `*_gc.tsv` | GC of each locus (regions padded by 100 bp) and its difference with the normalisation, in GC points (if `--fasta` used). |
