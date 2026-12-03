@@ -1013,7 +1013,7 @@ def _depth_levels(observed: list, x: list[float], reliable: list[bool] | None = 
 
 
 def _draw_profile(ax, bam_name: str, locus, segments: list[dict], target=None, marks=None,
-                  genes=None) -> None:
+                  genes=None, resize: bool = True) -> None:
     """Depth of each segment between breakpoints relative to the flanks, drawn to
     scale, with the breakpoints as numbered dashed guides; segments within
     :data:`_MIN_STEP` of each other are drawn as one level. Below: the genes of
@@ -1099,7 +1099,7 @@ def _draw_profile(ax, bam_name: str, locus, segments: list[dict], target=None, m
     bottom = track - (n_lanes - 1) * lane_step - 0.4 if n_lanes else track - 0.1
     ax.set_xlim(x[0], x[-1])
     ax.set_ylim(bottom, top + 0.1)
-    if n_lanes > 1:
+    if n_lanes > 1 and resize:
         w, h = ax.figure.get_size_inches()
         ax.figure.set_size_inches(w, h + 0.45 * (n_lanes - 1))
     ax.set_yticks([])
@@ -1225,21 +1225,30 @@ def _write_report(bam_name: str, locus, results: list[tuple], window_plots: dict
 
 
 def _plot_evidence(ev: dict, windows: tuple[dict, dict], panel: dict, output_path: str,
-                   alignment: dict | None = None) -> None:
+                   alignment: dict | None = None, profile: dict | None = None) -> None:
     """The SV structure (for a deletion or a tandem duplication), softclips at
     both breakpoints, bridging pair inserts and, when the junction reads were
     aligned, the alignment around the junction and the consensus sequence, with
-    the evidence summarised in the title.
+    the evidence summarised in the title. The structure is the depth profile of
+    the locus (:func:`_draw_profile`, keyword arguments in *profile*) when it
+    has one, else a sketch of this junction alone.
     """
     structure = ev["sv_type"] in ("deletion", "duplication")
+    if structure and profile:
+        # an empty row under the profile: room for its x label and legends, which
+        # tight_layout does not count
+        top = [3.2, 0.05]
+    else:
+        top = [1.6] if structure else []
     n_lines = math.ceil(len(alignment["consensus"]) / 100) if alignment else 0
-    heights = ([1.6] if structure else []) + [4.5, 4.5] + ([0.35 * n_lines + 1] if alignment else [])
+    heights = top + [4.5, 4.5] + ([0.35 * n_lines + 1] if alignment else [])
     fig = plt.figure(figsize=(14, sum(heights)))
     grid = fig.add_gridspec(len(heights), 2, height_ratios=heights)
-    row = 0
-    if structure:
+    row = len(top)
+    if structure and profile:
+        _draw_profile(fig.add_subplot(grid[0, :]), resize=False, **profile)
+    elif structure:
         _draw_structure_panel(fig.add_subplot(grid[0, :]), ev)
-        row = 1
     for col, w in enumerate(windows):
         _draw_softclip_panel(fig.add_subplot(grid[row, col]), w["title"], w["clips"],
                              w["predicted"], w["refined"])
@@ -1856,11 +1865,14 @@ def run(args) -> None:
                 if not ev["joined"]:
                     continue
                 ev["_segments"] = segment_text.get(locus)
-                ev["_overview"] = sum(1 for r in segments if r["locus"] == locus) >= 4
+                rows = [r for r in segments if r["locus"] == locus]
+                profile = (dict(bam_name=bam_name, locus=locus, segments=rows, target=target,
+                                marks=marks, genes=genes) if len(rows) >= 3 else None)
+                ev["_overview"] = len(rows) >= 4
                 _plot_evidence(
                     ev, (window_plots[(locus, b1)], window_plots[(locus, b2)]), panel,
                     f"{args.output}_{bam_name}_{locus}_{b1}-{b2}_evidence.png",
-                    alignment,
+                    alignment, profile,
                 )
 
         if args.report:

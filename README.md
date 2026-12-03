@@ -8,7 +8,7 @@ ArDu is now a proper Python package with six subcommands:
 | Subcommand | Description |
 |---|---|
 | `ardu regions` | Build the region file from gene names and a gff/gtf, or by blast |
-| `ardu coverage` | Depth-of-coverage analysis, normalisation, copy number estimation, breakpoint detection |
+| `ardu coverage` | Depth of coverage (DoC) analysis, normalisation, copy number estimation, breakpoint detection |
 | `ardu genotype` | Amino acids at known codons, and their copies in duplicated loci |
 | `ardu softclips` | Extract soft-clipped sequences around breakpoints, run BLAST |
 | `ardu junctions` | Junction evidence (split reads, bridging pairs, verified junction reads), junction sequence, insert-size and softclip plots |
@@ -81,7 +81,7 @@ ardu coverage -b bamlist.txt -n reference -r ace1.bed -o ArduExampleRun \
   --breakpoint ruptures
 ```
 
-The normalised depth of coverage rises from ~1 to ~2.2 at breakpoint 1 (AgamP4_2R:3,437,000) and drops back at breakpoint 2 (AgamP4_2R:3,640,002), consistent with a tandem duplication. The two predicted breakpoints are numbered in the same order as the `_breakpoints.tsv` output.
+The normalised DoC rises from ~1 to ~2.2 at breakpoint 1 (AgamP4_2R:3,437,000) and drops back at breakpoint 2 (AgamP4_2R:3,640,002), consistent with a tandem duplication. The two predicted breakpoints are numbered in the same order as the `_breakpoints.tsv` output.
 
 <p align="center">
   <img src="docs/ExampleRun/ace-1-plots/Yop16-60_ace-1_plot.png" width="800">
@@ -93,7 +93,8 @@ The normalised depth of coverage rises from ~1 to ~2.2 at breakpoint 1 (AgamP4_2
 mkdir -p ArDuRun-ArduExampleRun-DATE/junctions
 ardu junctions -b bamlist.txt -i ArDuRun-ArduExampleRun-DATE \
   -s 30 -e 1000 --pairs 1-2 --junction \
-  --blast AgamP4_2R_1-3800000.fa --plot-insert --plot-softclip --plot-evidence --report \
+  --blast AgamP4_2R_1-3800000.fa --loci ace1.bed \
+  --plot-insert --plot-softclip --plot-evidence --report \
   -o ArDuRun-ArduExampleRun-DATE/junctions/JunctionTest
 ```
 
@@ -213,7 +214,7 @@ Each sequence of `loci.fa` (cDNA, CDS or genomic) is a locus, named by the first
 
 ## ardu coverage
 
-Depth-of-coverage analysis across target loci, normalisation by a reference region, optional plotting and breakpoint detection.
+DoC analysis across target loci, normalisation by a reference region, optional plotting and breakpoint detection.
 
 ### Example run: *Anopheles gambiae* ace-1 gene duplication
 ```bash
@@ -388,17 +389,9 @@ Full junction-evidence pipeline. Uses the breakpoints tsv from `ardu coverage` t
 
 Pairs are taken from the reads overlapping each breakpoint window (`-e`), keeping primary alignments that pass the mapping quality and flag filters, with the mate on the same chromosome. Each pair is counted once. The insert is the distance between the 5' ends of the two mates (the fragment length for a normal pair), computed from the mate CIGAR (`MC` tag, or `TLEN` without it), and the orientation is FR, RF, FF or RR.
 
-The library insert is the median of the proper FR pairs. A pair is discordant when it is not FR or is more than 4 SD (from the MAD) above the library insert. With `--pairs`, the discordant pairs joining two breakpoints are compared with the insert expected for the SV: `S + L` in FR for a deletion of size `S`, `|L - S|` in RF for a tandem duplication (`L`, the library insert). Bridging pairs need windows wider than the library insert, so use a large `-e` (e.g. 1000).
-
 #### Kinds of evidence
 
-A deletion or a tandem duplication fuses two places of the reference. That fusion point is the **junction**: its sequence is not in the reference, so the reads that cross it align in pieces, or not at all. For a tandem duplication, the end of copy 1 (breakpoint B) is fused to the start of copy 2 (breakpoint A):
-
-```
-reference:     ----A==========B----
-duplication:   ----A==========B|A==========B----
-                               ^ junction (B fused to A)
-```
+A deletion or a tandem duplication fuses two places of the reference. That fusion point is the **junction**: its sequence is not in the reference, so the reads that cross it align in pieces, or not at all. For a tandem duplication, the end of copy 1 (breakpoint B) is fused to the start of copy 2 (breakpoint A).
 
 ArDu looks for four kinds of evidence in a window of `-e` bp on each side of each predicted breakpoint:
 
@@ -433,7 +426,7 @@ With `--plot-evidence`, every locus with a joined deletion or tandem duplication
 
 `--report` gathers the same evidence in one pdf per sample and locus, one kind of evidence per page for every joined pair: structure (the recap figure), softclips at both breakpoints, bridging pair inserts, junction read alignment and junction consensus.
 
-`--plot-evidence` also draws one figure per sample and joined breakpoint pair: for a deletion or a tandem duplication, a schematic of the reference and the sample (not to scale) with the junction, its sequence and the segment depths; the softclips at both breakpoints (left and right clips stacked, with the predicted and refined positions) and the bridging pair inserts, with the call and its evidence in the title.
+`--plot-evidence` also draws one figure per sample and joined breakpoint pair: for a deletion or a tandem duplication, the depth profile of the locus as in the overview figure (depth of each segment relative to the flanks, to scale, with the numbered breakpoints and the genes of `--loci`, `--gff` and `--mutation`), or a schematic of the reference and the sample (not to scale) when the locus has fewer than 3 segments; the softclips at both breakpoints (left and right clips stacked, with the predicted and refined positions) and the bridging pair inserts, with the call and its evidence in the title.
 
 #### Junction sequence
 
@@ -545,9 +538,9 @@ This produces a file ready to pass to `-b` in `ardu coverage` or `ardu junctions
 | `-i, --input` | Input ArDu coverage tsv. | |
 | `-o, --output` | Output file (tsv matrix or header list). | |
 | **Metric selection** | | |
-| `--uDOC` | Extract mean depth of coverage. | |
+| `--uDOC` | Extract mean DoC. | |
 | `--sdDOC` | Extract standard deviation. | |
-| `--medDOC` | Extract median depth of coverage. | |
+| `--medDOC` | Extract median DoC. | |
 | `--CovBases` | Extract covered bases. | |
 | `--RCN` | Extract relative copy number. | |
 | `--RCNlow`, `--RCNhigh` | Extract the bounds of the RCN interval (coverage run with `--rcn-ci`). | |
@@ -635,9 +628,9 @@ Error processing BAM file TestRun.bam: invalid literal for int() with base 10: '
 
 ## Gene Copy Number Estimates, word of caution and best practises
 
-ArDu uses depth of coverage from bam alignment files to estimate copy number at target loci, normalised by a user-provided reference. Depending on the reference used, this normalised depth can be directly used as a copy-number proxy (Claret et al. 2023).
+ArDu uses DoC from bam alignment files to estimate copy number at target loci, normalised by a user-provided reference. Depending on the reference used, this normalised depth can be directly used as a copy-number proxy (Claret et al. 2023).
 
-The choice of reference is critical. A wide range of genomic intervals can be used, from whole chromosome to a single gene, but we have seen consistent improvement in precision when using exonic sequences of a few housekeeping genes. Be aware that really large copy number variations (e.g. in the hundreds) will produce noisy epth of coverage profiles and wil lresults in poor CN estimates. 
+The choice of reference is critical. A wide range of genomic intervals can be used, from whole chromosome to a single gene, but we have seen consistent improvement in precision when using exonic sequences of a few housekeeping genes. Be aware that really large copy number variations (e.g. in the hundreds) will produce noisy DoC profiles and wil lresults in poor CN estimates. 
 
 RCN is the median depth of the locus divided by the median depth of the normalisation locus, so it counts copies per copy of the normalisation locus. With a single copy gene of a diploid genome as reference, RCN = 1 means two copies per cell; multiply by two for copies per diploid cell. Use `--rcn-ci` to judge whether a value differs from 1.
 
