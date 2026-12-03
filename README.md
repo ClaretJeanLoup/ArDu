@@ -466,7 +466,7 @@ ardu junctions -b bamlist.txt -i ArDuRun-run1-DATE/run1_breakpoints.tsv \
 | `--blast` | Reference genome fasta; triggers BLAST of the softclips and hit filtering, and the unique placement check of the junction reads. | `None` |
 | `--pairs` | Restrict analysis to specific breakpoint pairs, e.g. `--pairs 1-2 3-4`. | `None` |
 | `--junction` | Search the junction reads (reads holding a softclip sequence of each window) and verify them against the reference; with MAFFT, align them with the split reads. | `False` |
-| `--junction-fastq` | Write spanning reads as fastq instead of fasta. | `False` |
+| `--junction-fastq` | Write junction reads as fastq instead of fasta. | `False` |
 | `--sv-type` | SV type used for the expected insert of bridging pairs: `auto`, `deletion` or `duplication`. `auto` picks the type the pair orientations support (FR: deletion, RF: tandem duplication), which assumes the SV is longer than the library insert. | `auto` |
 | `--plot-insert` | Plot insert-size distributions. | `False` |
 | `--plot-softclip` | Plot softclip pileup per breakpoint, left and right clips stacked, with predicted and refined positions. | `False` |
