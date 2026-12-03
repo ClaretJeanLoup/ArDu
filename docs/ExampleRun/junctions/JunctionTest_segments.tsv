@@ -1,0 +1,4 @@
+bam	locus	segment	chrom	start	end	median_depth	relative_depth	pct_zero
+Yop16-60	ace-1	flank	AgamP4_2R	3426928	3436927	39.0	1.04	0.2
+Yop16-60	ace-1	1-2	AgamP4_2R	3436928	3639835	76.0	2.03	0.7
+Yop16-60	ace-1	flank	AgamP4_2R	3639836	3649835	36.0	0.96	3.5

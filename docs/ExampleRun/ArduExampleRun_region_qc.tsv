@@ -1,0 +1,20 @@
+# ArDu region coverage
+# pct_zero: percentage of the region bases at depth 0; pct_ge3x: at depth 3 or more.
+# flag: uncovered when pct_zero is 50 or more.
+bam_file	locus	region	length	pct_zero	pct_ge3x	flag
+Yop16-60	ace-1	AgamP4_2R:3489195-3489552	358	0.0	100.0	.
+Yop16-60	ace-1	AgamP4_2R:3491515-3491625	111	0.0	100.0	.
+Yop16-60	ace-1	AgamP4_2R:3491712-3492249	538	0.0	100.0	.
+Yop16-60	ace-1	AgamP4_2R:3492329-3492526	198	0.0	100.0	.
+Yop16-60	ace-1	AgamP4_2R:3492613-3493320	708	0.0	100.0	.
+Yop16-60	ace-1	AgamP4_2R:3493387-3493559	173	0.0	100.0	.
+Yop16-60	ace-1	AgamP4_2R:3493667-3495572	1906	0.0	100.0	.
+Yop16-60	reference	AgamP4_X:8051029-8051551	523	0.0	100.0	.
+Yop16-60	reference	AgamP4_X:8049063-8049366	304	0.0	100.0	.
+Yop16-60	reference	AgamP4_X:8051617-8051827	211	0.0	100.0	.
+Yop16-60	reference	AgamP4_X:8053501-8053677	177	0.0	100.0	.
+Yop16-60	reference	AgamP4_X:8053246-8053412	167	0.0	100.0	.
+Yop16-60	reference	AgamP4_X:8053003-8053161	159	0.0	100.0	.
+Yop16-60	reference	AgamP4_X:8050780-8050925	146	0.0	100.0	.
+Yop16-60	reference	AgamP4_X:8052781-8052925	145	0.0	100.0	.
+Yop16-60	reference	AgamP4_X:8054012-8054137	126	0.0	100.0	.

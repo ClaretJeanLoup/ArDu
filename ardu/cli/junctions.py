@@ -220,10 +220,15 @@ def _filter_blast_hits(
     print(f"Filtered BLAST results saved to {filtered_output}")
 
 
-def _run_blast(query_fasta: str, reference: str, blast_output: str) -> None:
-    if not os.path.exists(f"{reference}.nhr"):
+def _ensure_blast_db(reference: str) -> None:
+    """Build the BLAST database of *reference* unless it exists (single or multi-volume)."""
+    if not any(os.path.exists(f"{reference}{ext}") for ext in (".nhr", ".00.nhr", ".ndb")):
         print("Creating BLAST database...")
         subprocess.run(["makeblastdb", "-in", reference, "-dbtype", "nucl"], check=True)
+
+
+def _run_blast(query_fasta: str, reference: str, blast_output: str) -> None:
+    _ensure_blast_db(reference)
     print("Running BLAST...")
     subprocess.run(
         ["blastn", "-query", query_fasta, "-db", reference,
@@ -1657,6 +1662,8 @@ def run(args) -> None:
     output_dir = os.path.dirname(args.output) or "."
     reference = getattr(args, "reference", None) or args.blast
     fasta = pysam.FastaFile(reference) if reference else None
+    if args.blast:
+        _ensure_blast_db(args.blast)
     align_reads = args.junction and (args.plot_evidence or args.report)
     if align_reads and not mafft_available():
         print("Warning: mafft not found; junction reads will not be aligned.")

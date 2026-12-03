@@ -1,6 +1,6 @@
 # Yop16-60 | ace-1 BKP 1-2: duplication 3,436,927-3,639,835 (202,909 bp)
-# 15 split reads, 13 junction reads, 7 bridging pairs (RF, median insert 202,534 bp)
-# 15 reads aligned, 100% agreement at the junction, inserted bases: G, microhomology: C
+# 15 split reads, 13 (13 verified, 13 unique) junction reads, 7 bridging pairs (RF, median insert 202,534 bp)
+# 15 reads aligned, 100% agreement at the junction, inserted bases: G, consensus verified (anchors 96/116 bp), microhomology: C
 # consensus: tgttccaccccttcttcaaacaaACAATGCTCCAACAATAGGCGGTTGTTATGATACTGAAGCATATTTTCCCCATTCTATTTTATCCGACGAAGCGGAATCCACGGAGCGGGTGCGATTTAGGGCAGGACCGATGCTCAGTTTAGCGAGGGTGGCAGTGATGGTGGAATCGAGTCGAGATAAGCTGGACGAGATTAACCCgagctcttttgg
                                                                                                                                               |
 consensus                                    TGTTCCACCCCTTCTTCAAACAAACAATGCTCCAACAATAGGCGGTTGTTATGATACTGAAGCATATTTTCCCCATTCTATTTTATCCGACGAAGCGGAATCCACGGAGCGGGTGCGATTTAGGGCAGGACCGATGCTCAGTTTAGCGAGGGTGGCAGTGATGGTGGAATCGAGTCGAGATAAGCTGGACGAGATTAACCCGAGCTCTTTTGG
