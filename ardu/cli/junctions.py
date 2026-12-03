@@ -12,6 +12,7 @@ import itertools
 import math
 import os
 import re
+import hashlib
 import subprocess
 from collections import Counter
 
@@ -37,6 +38,7 @@ from ardu.junction_align import (
     mafft_available,
     microhomology_split,
 )
+from ardu.junction_verify import blast_unique, build_window, junction_ends, verify_read
 from ardu.junctionlib import (
     build_softclip_automaton,
     find_reads_with_multiple_softclips_aho,
@@ -98,10 +100,21 @@ def register(subparsers) -> None:
                              "summary in the title. With --junction and MAFFT installed, "
                              "also align the junction and split reads and add their "
                              "consensus around the junction.")
+    parser.add_argument("--max-align-reads", type=int, default=200,
+                        help="Reads aligned with MAFFT per breakpoint pair: all split reads first, then "
+                             "junction reads, up to this number (a fixed subset above it). Repeat-rich "
+                             "breakpoints can gather thousands of reads, and MAFFT time grows much faster "
+                             "than their number. 0 aligns them all. Default=200.")
     parser.add_argument("--min-support", type=int, default=2,
-                        help="Split reads plus bridging pairs (junction reads without "
-                             "split reads) needed to join two breakpoints and call an SV. "
-                             "Default=2.")
+                        help="Split reads, bridging pairs and verified junction reads needed "
+                             "to join two breakpoints and call an SV. A junction read counts "
+                             "only when its two parts align at the two breakpoints, switching "
+                             "from one to the other, and (with --blast) each part is placed "
+                             "there uniquely in the genome; the other junction reads, which "
+                             "repeats at the breakpoints give in thousands, are reported but "
+                             "not counted. Without split reads or bridging pairs, a pair is also "
+                             "joined when the consensus of its verified junction reads passes "
+                             "the same check (needs MAFFT). Default=2.")
     parser.add_argument("--segment-flank", type=int, default=10_000,
                         help="Length of the flanks, outside the first and last breakpoints, "
                              "that segment depths are compared with. Default=10000.")
@@ -667,6 +680,11 @@ def _evidence_text(ev: dict) -> str:
     else:
         call = "no SV call"
     junction_reads = "NA" if ev["junction_reads"] is None else ev["junction_reads"]
+    if ev.get("junction_reads_verified") is not None:
+        junction_reads = f"{junction_reads} ({ev['junction_reads_verified']} verified"
+        if ev.get("junction_reads_unique") is not None:
+            junction_reads += f", {ev['junction_reads_unique']} unique"
+        junction_reads += ")"
     pairs = f"{ev['bridging_pairs']} bridging pairs"
     if ev["bridging_pairs"]:
         pairs += f" ({ev['pair_orientation']}, median insert {ev['insert_median']:,.0f} bp)"
@@ -678,6 +696,9 @@ def _evidence_text(ev: dict) -> str:
             text += f", {ev['junction_agreement']:.0%} agreement at the junction"
         if ev.get("inserted_bases") is not None:
             text += f", inserted bases: {ev['inserted_bases'] or 'none'}"
+        if ev.get("consensus_verified") is not None:
+            text += (f", consensus verified (anchors {ev['consensus_anchors']} bp)"
+                     if ev["consensus_verified"] else ", consensus not verified")
     if ev.get("microhomology") is not None:
         text += f", microhomology: {ev['microhomology'] or 'none'}"
     return text
@@ -1288,16 +1309,22 @@ def _junction_search(bam_file: str, windows: dict, locus_pairs: list) -> tuple[l
 def _pair_evidence(
     bam_name: str, locus, b1: int, b2: int, windows: dict, bridges: dict,
     junction_counts: dict | None, library_median, library_mad, sv_type: str,
-    min_support: int,
+    min_support: int, verified: dict | None = None, contig: dict | None = None,
 ) -> tuple[dict, dict]:
     """Evidence row and bridging insert panel for breakpoints *b1*, *b2* of *locus*.
 
-    The two breakpoints are joined when split reads and bridging pairs (or
-    junction reads, without split reads) reach *min_support*; only then is an
-    SV called. The junction is the one most split reads support, or the top
-    softclip of each window without split reads. The SV type is, in order:
-    --sv-type, the split read geometry, the bridging pair orientation, the
-    softclip geometry.
+    The two breakpoints are joined when split reads, bridging pairs and
+    verified junction reads reach *min_support*; only then is an SV called.
+    *verified* is ``{read_name: verification}`` for the junction reads of the
+    pair that pass :func:`ardu.junction_verify.verify_read`; those also placed
+    uniquely by BLAST (``unique``) count, once per read and not when the read
+    is already a split read. Other junction reads are reported, not counted:
+    at breakpoints in repeats the other copies of the repeat give thousands.
+    *contig* is a verified junction consensus, which joins a pair the reads
+    left unjoined. The junction is the one most split reads support, else the
+    one most counted junction reads give, else the contig's, else the top
+    softclip of each window. The SV type is, in order: --sv-type, the junction
+    geometry, the bridging pair orientation, the softclip geometry.
     """
     k1, k2 = (locus, b1), (locus, b2)
     w1, w2 = windows[k1], windows[k2]
@@ -1305,19 +1332,28 @@ def _pair_evidence(
     pairs = [p for _, p in bridges.get((locus, b1, b2), {}).values()]
     n_split = sum(len(v) for v in junctions.values())
     n_junction = None if junction_counts is None else junction_counts.get((locus, b1, b2), 0)
-    support = n_split + len(pairs) + ((n_junction or 0) if not n_split else 0)
+    split_names = {read_id[0] for reads in junctions.values() for read_id, _, _ in reads}
+    ver = verified or {}
+    counted = [v for name, v in ver.items() if v.get("unique") and name not in split_names]
+    support = n_split + len(pairs) + len(counted)
     joined = support >= min_support
 
     ends, refined_by, split_reads = (None, None), None, []
     if joined and junctions:
         (p1, s1, p2, s2), split_reads = max(junctions.items(), key=lambda j: len(j[1]))
         ends, refined_by = ((p1, s1), (p2, s2)), "split_reads"
+    elif joined and counted:
+        ends = Counter(junction_ends(v, k1) for v in counted).most_common(1)[0][0]
+        refined_by = "junction_reads"
+    elif not joined and contig is not None:
+        joined, ends, refined_by = True, junction_ends(contig, k1), "junction_contig"
     elif joined and w1["clips"] and w2["clips"]:
         ends, refined_by = (_top_clip(w1["clips"]), _top_clip(w2["clips"])), "softclips"
     geometry_type, size = _sv_geometry(*ends) if refined_by else (None, None)
 
     chosen = sv_type if sv_type != "auto" else (
-        geometry_type if refined_by == "split_reads" else None
+        geometry_type if refined_by in ("split_reads", "junction_reads", "junction_contig")
+        else None
     )
     panel = {
         "locus": locus, "panel": f"{b1}-{b2}", "class": "bridging", "pairs": pairs,
@@ -1342,6 +1378,9 @@ def _pair_evidence(
         "split_reads": n_split,
         "split_reads_at_junction": len(split_reads),
         "junction_reads": n_junction,
+        "junction_reads_verified": None if verified is None else len(ver),
+        "junction_reads_unique": (None if verified is None
+                                  else sum(1 for v in ver.values() if v.get("unique"))),
         "softclips_bkp1": len(w1["clips"]),
         "softclips_bkp2": len(w2["clips"]),
         "bridging_pairs": len(pairs),
@@ -1352,14 +1391,77 @@ def _pair_evidence(
         # kept for the junction alignment, not written to the summary
         "_ends": ends if refined_by else None,
         "_split_reads": split_reads,
+        "_verified": verified,
     }
     return ev, panel
 
 
+def _verify_junction_reads(matches: list, windows: dict, fasta, database: str | None
+                           ) -> tuple[dict, dict]:
+    """Junction reads that cross the junction of their pair, as
+    ``{(locus, b1, b2): {read_name: verification}}`` (see
+    :func:`ardu.junction_verify.verify_read`), each with ``unique`` true when
+    BLAST against *database* places both its parts there uniquely (``None``
+    without a database); and the reference windows built for the check.
+    """
+    built: dict = {}
+    out: dict = {}
+    for m in matches:
+        ka, kb = m["breakpoints"]
+        key = (ka[0], *_canonical_pair_key(ka[1], kb[1]))
+        if m["read_name"] in out.get(key, {}):
+            continue
+        for k in (ka, kb):
+            if k not in built:
+                built[k] = build_window(fasta, k, windows[k]["region"])
+        v = verify_read(m["sequence"], built[ka], built[kb])
+        if v is not None:
+            v["sequence"], v["unique"] = m["sequence"], None
+            out.setdefault(key, {})[m["read_name"]] = v
+    if database:
+        parts, owner = {}, {}
+        for key, reads in out.items():
+            for name, v in reads.items():
+                for side, part in zip("LR", v["parts"]):
+                    pid = f"part{len(parts)}"
+                    parts[pid], owner[pid] = part, v
+        placed = blast_unique(parts, database)
+        for v in {id(v): v for v in owner.values()}.values():
+            v["unique"] = True
+        for pid, v in owner.items():
+            if pid not in placed:
+                v["unique"] = False
+    return out, built
+
+
+def _verify_contig(consensus: str, k1: tuple, k2: tuple, built: dict,
+                   database: str | None) -> dict | None:
+    """The junction consensus *consensus* checked like a junction read, with
+    both parts placed uniquely by BLAST when there is a database; ``None`` if
+    it fails.
+    """
+    if not consensus or k1 not in built or k2 not in built:
+        return None
+    v = verify_read(consensus.upper(), built[k1], built[k2])
+    if v is None:
+        return None
+    if database:
+        placed = blast_unique({"left": v["parts"][0], "right": v["parts"][1]}, database)
+        if placed != {"left", "right"}:
+            return None
+    v["anchors"] = f"{len(v['parts'][0][0])}/{len(v['parts'][1][0])}"
+    return v
+
+
 def _junction_alignment(ev: dict, matches: list, k1: tuple, k2: tuple, fasta,
-                        prefix: str) -> dict | None:
-    """Align the junction reads and the split reads of one breakpoint pair with
-    MAFFT, write the alignment, and add its statistics to *ev*.
+                        prefix: str, max_reads: int = 0, built: dict | None = None,
+                        database: str | None = None) -> dict | None:
+    """Align the split reads and junction reads of one breakpoint pair with
+    MAFFT, write the alignment, and add its statistics to *ev*. When the
+    junction reads were verified (``ev["_verified"]``), only the verified ones
+    are aligned, with their junction offsets, and the consensus is checked
+    like a junction read (``consensus_verified``; the verified consensus is
+    ``alignment["contig"]``).
     """
     reads: dict[str, str] = {}
     split_offsets: dict[str, tuple[int, int]] = {}
@@ -1369,20 +1471,43 @@ def _junction_alignment(ev: dict, matches: list, k1: tuple, k2: tuple, fasta,
         if offsets is not None:
             split_offsets[read_id] = offsets
     known = set(reads.values())
-    for m in matches:
-        if set(m["breakpoints"]) == {k1, k2} and m["sequence"] not in known:
-            name = m["read_name"]
-            while name in reads:
-                name += "'"
-            reads[name] = m["sequence"]
-            known.add(m["sequence"])
+    if ev.get("_verified") is not None:
+        candidates = [(name, v["sequence"], v["offsets"]) for name, v in ev["_verified"].items()]
+    else:
+        candidates = [(m["read_name"], m["sequence"], None) for m in matches
+                      if set(m["breakpoints"]) == {k1, k2}]
+    for name, seq, offsets in candidates:
+        if seq in known:
+            continue
+        while name in reads:
+            name += "'"
+        reads[name] = seq
+        known.add(seq)
+        if offsets is not None:
+            split_offsets[name] = offsets
     if len(reads) < 2:
         return None
+    ev["reads_for_alignment"] = len(reads)
+    if max_reads and len(reads) > max_reads:
+        # split reads kept first; the rest is a subset fixed by read name, so reruns give the same one
+        split_ids = [r for r in reads if r in split_offsets]
+        others = sorted((r for r in reads if r not in split_offsets),
+                        key=lambda r: hashlib.md5(r.encode()).hexdigest())
+        keep = (split_ids + others)[:max_reads]
+        reads = {r: reads[r] for r in keep}
+        split_offsets = {r: o for r, o in split_offsets.items() if r in reads}
+        print(f"{len(reads)} of {ev['reads_for_alignment']} reads aligned for {k1[1]}-{k2[1]} "
+              f"(--max-align-reads {max_reads})")
 
     expected = (expected_junction(fasta, ev["chrom"], ev["_ends"])
                 if fasta is not None and ev["_ends"] else None)
     alignment = align_junction(reads, split_offsets, expected)
     ev.update(alignment["stats"])
+    alignment["contig"] = None
+    if built is not None:
+        alignment["contig"] = _verify_contig(alignment["consensus"], k1, k2, built, database)
+        ev["consensus_verified"] = alignment["contig"] is not None
+        ev["consensus_anchors"] = alignment["contig"]["anchors"] if alignment["contig"] else None
 
     with open(f"{prefix}_junction_alignment.txt", "w") as fh:
         fh.writelines(f"# {line}\n" for line in _evidence_text(ev).splitlines())
@@ -1596,14 +1721,48 @@ def run(args) -> None:
                 write_junction_reads_fastq(bam_file, matches, output_dir, bam_name)
             else:
                 write_junction_reads_fasta(matches, output_dir, bam_name)
+        # junction reads count only once verified against the reference (and BLAST)
+        verified_by_pair, built = None, None
+        if args.junction and fasta is not None:
+            verified_by_pair, built = _verify_junction_reads(matches, windows, fasta, args.blast)
+            n_ver = sum(len(v) for v in verified_by_pair.values())
+            n_uni = sum(bool(x["unique"]) for v in verified_by_pair.values() for x in v.values())
+            print(f"Junction reads of {bam_name}: {len(matches)} found, {n_ver} cross a junction"
+                  + (f", {n_uni} placed uniquely" if args.blast else ""))
+        contig_route = args.junction and built is not None and mafft_available()
 
         # ---- Evidence per breakpoint pair ----
         pair_results = []
         for locus, b1, b2 in locus_pairs:
+            verified = (None if verified_by_pair is None
+                        else verified_by_pair.get((locus, b1, b2), {}))
             ev, panel = _pair_evidence(
                 bam_name, locus, b1, b2, windows, bridges, junction_counts,
-                library_median, library_mad, args.sv_type, args.min_support,
+                library_median, library_mad, args.sv_type, args.min_support, verified,
             )
+            contig_alignment = None
+            if not ev["joined"] and contig_route and len(verified) >= args.min_support:
+                # junction inside a repeat: the consensus of the verified reads may reach
+                # unique sequence on both sides where no single read does
+                contig_alignment = _junction_alignment(
+                    ev, matches, (locus, b1), (locus, b2), None,
+                    f"{args.output}_{bam_name}_{locus}_{b1}-{b2}",
+                    getattr(args, "max_align_reads", 0), built, args.blast,
+                )
+                if contig_alignment is not None and contig_alignment["contig"] is not None:
+                    stats = {k: ev[k] for k in ("aligned_reads", "consensus_length",
+                                                "junction_depth", "junction_agreement",
+                                                "inserted_bases", "expected_identity",
+                                                "reads_for_alignment", "consensus_verified",
+                                                "consensus_anchors") if k in ev}
+                    ev, panel = _pair_evidence(
+                        bam_name, locus, b1, b2, windows, bridges, junction_counts,
+                        library_median, library_mad, args.sv_type, args.min_support, verified,
+                        contig_alignment["contig"],
+                    )
+                    ev.update(stats)
+                else:
+                    contig_alignment = None
             if not ev["joined"]:
                 if canonical_pairs:
                     print(f"Warning: {bam_name} {locus} BKP {b1}-{b2} not joined "
@@ -1611,15 +1770,16 @@ def run(args) -> None:
                     evidence_rows.append(ev)
                     pair_results.append((locus, b1, b2, ev, panel, None))
                 continue
-            alignment = None
+            alignment = contig_alignment
             if fasta is not None and ev["_ends"]:
                 ev["_microhomology"] = microhomology_split(fasta, ev["chrom"], ev["_ends"])
                 if ev["_microhomology"] is not None:
                     ev["microhomology"] = "".join(ev["_microhomology"])
-            if align_reads:
+            if (align_reads or contig_route) and alignment is None:
                 alignment = _junction_alignment(
                     ev, matches, (locus, b1), (locus, b2), fasta,
                     f"{args.output}_{bam_name}_{locus}_{b1}-{b2}",
+                    getattr(args, "max_align_reads", 0), built, args.blast,
                 )
             evidence_rows.append(ev)
             pair_results.append((locus, b1, b2, ev, panel, alignment))
@@ -1771,13 +1931,15 @@ def run(args) -> None:
         "bam", "locus", "pair", "chrom", "bkp1_predicted", "bkp2_predicted",
         "bkp1_refined", "bkp1_side", "bkp2_refined", "bkp2_side", "refined_by",
         "joined", "support", "sv_type", "size", "split_reads", "split_reads_at_junction", "junction_reads",
+        "junction_reads_verified", "junction_reads_unique",
         "softclips_bkp1", "softclips_bkp2", "bridging_pairs", "pair_orientation",
         "insert_median", "insert_expected", "microhomology", "aligned_reads",
         "consensus_length", "junction_depth", "junction_agreement", "inserted_bases",
-        "expected_identity",
+        "expected_identity", "reads_for_alignment", "consensus_verified", "consensus_anchors",
     ]
     pd.DataFrame(evidence_rows, columns=evidence_columns).astype(
         {c: "Int64" for c in ("bkp1_refined", "bkp2_refined", "size", "junction_reads",
+                              "junction_reads_verified", "junction_reads_unique",
                               "aligned_reads", "consensus_length", "junction_depth")}
         | {c: "Float64" for c in ("insert_median", "insert_expected")}
     ).round({"insert_median": 0, "insert_expected": 0}).astype(

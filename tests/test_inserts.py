@@ -217,3 +217,14 @@ def test_report_has_one_page_per_kind_of_evidence(paired):
     for locus in ("del", "dup"):
         pdf = (paired["dir"] / f"report_sample_{locus}_report.pdf").read_bytes()
         assert len(re.findall(rb"/Type\s*/Page[^s]", pdf)) == 5
+
+
+def test_max_align_reads_caps_the_alignment(paired):
+    from ardu.junction_align import mafft_available
+    if not mafft_available():
+        pytest.skip("mafft not installed")
+    evidence, _ = _run_with_third_breakpoint(paired, "capped", ["--pairs", "1-2", "--junction",
+                                                                "--plot-evidence", "--max-align-reads", "3"])
+    row = evidence.set_index("locus").loc["dup"]
+    assert row["reads_for_alignment"] == 5
+    assert row["aligned_reads"] <= 3
