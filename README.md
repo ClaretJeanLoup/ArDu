@@ -30,6 +30,7 @@ ArDu is now a proper Python package with six subcommands:
 - [Debugging](#debugging)
 - [Gene copy number estimates, word of caution and best practices](#gene-copy-number-estimates-word-of-caution-and-best-practises)
 - [Reference](#reference)
+- [Acknowledgements and use of AI](#acknowledgements-and-use-of-ai)
 
 ## Quick start
 
@@ -650,3 +651,6 @@ Claret Jean-Loup, Mestre Camille, Milesi Pascal and Labbé Pierrick, *in prep*.
 **DOI (all versions, resolves to the latest):** [10.5281/zenodo.14922763](https://doi.org/10.5281/zenodo.14922763)
 
 To cite the exact version you used, take its own DOI from the Zenodo record ("Versions" panel), and give the version number in your methods (`pip show ardu`).
+
+## Acknowledgements and use of AI
+ArDu was written by me using a variety of Stack Overflow and Codidact posts I should in all good faith have referenced but can't anymore after losing track of them. I made use of Claude Code to refactor the giant mess of a script it had become into a neat Python package with subfunctions as those tasks were way above my current coding skills and knowledge. The parallelisation implementation, as well as the recap plot generated as an optional output of the breakpoint evidence pipeline were also generated through AI. I double checked and tested everything personally but, as with anything found online, I encourage users to keep a critical eye on the results and apply caution.
