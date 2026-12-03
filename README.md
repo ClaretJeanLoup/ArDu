@@ -69,7 +69,7 @@ ardu junctions -b bamlist.txt -i ArDuRun-run1-DATE/run1_breakpoints.tsv \
 
 The ace-1 locus is known to be involved in insecticide resistance due to a gene duplication in *Anopheles gambiae* mosquitoes. Using a wild-caught sample from Yopougon (Ivory Coast) we identified the same large tandem duplication spanning ~203 kb overlapping the ace-1 locus and 9 other genes.
 
-The inputs are in `examples/ace1/`: the reads of this sample over AgamP4_2R:3.30-3.80 Mb (the duplication and its flanks) and AgamP4_X:8.040-8.065 Mb (the normalisation region), the region and plot beds, and AgamP4_2R up to 3.8 Mb as reference (original coordinates). Run the commands from that folder. The outputs shown below are in `docs/ExampleRun/ArDuRun-ArduExampleRun-2026-12-03/`.
+The inputs are in `examples/ace1/`: the reads of this sample over AgamP4_2R:3.30-3.80 Mb (the duplication and its flanks) and AgamP4_X:8.040-8.065 Mb (the normalisation region), the region and plot beds, and AgamP4_2R up to 3.8 Mb as reference (original coordinates). Run the commands from that folder. The outputs shown below are in `docs/ExampleRun/`.
 
 ### Step 1: Coverage analysis and breakpoint detection
 
@@ -84,7 +84,7 @@ ardu coverage -b bamlist.txt -n reference -r ace1.bed -o ArduExampleRun \
 The normalised depth of coverage rises from ~1 to ~2.2 at breakpoint 1 (AgamP4_2R:3,437,000) and drops back at breakpoint 2 (AgamP4_2R:3,640,002), consistent with a tandem duplication. The two predicted breakpoints are numbered in the same order as the `_breakpoints.tsv` output.
 
 <p align="center">
-  <img src="docs/ExampleRun/ArDuRun-ArduExampleRun-2026-12-03/ace-1-plots/Yop16-60_ace-1_plot.png" width="800">
+  <img src="docs/ExampleRun/ace-1-plots/Yop16-60_ace-1_plot.png" width="800">
 </p>
 
 ### Step 2: Junction evidence
@@ -102,7 +102,7 @@ Fifteen split reads join the two breakpoints at the same junction, which refines
 Aligned with MAFFT, the 15 reads crossing the junction reconstruct a 213 bp sequence: the end of the copy is joined to its start through a single inserted G, next to 1 bp of microhomology (C). The full evidence is in `JunctionTest_junction_summary.tsv` and shown below:
 
 <p align="center">
-  <img src="docs/ExampleRun/ArDuRun-ArduExampleRun-2026-12-03/junctions/JunctionTest_Yop16-60_ace-1_1-2_evidence.png" width="900">
+  <img src="docs/ExampleRun/junctions/JunctionTest_Yop16-60_ace-1_1-2_evidence.png" width="900">
 </p>
 
 ---
