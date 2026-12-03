@@ -217,20 +217,12 @@ Each sequence of `loci.fa` (cDNA, CDS or genomic) is a locus, named by the first
 
 DoC analysis across target loci, normalisation by a reference region, optional plotting and breakpoint detection.
 
-### Example run: *Anopheles gambiae* ace-1 gene duplication
-```bash
-ardu coverage -b bamlist.txt -n reference -r ace1.bed -o AgambR \
-  --plot png --plot-interval ace1plot.bed --plot-slw 2500 --plot-bin 500 \
-  --plot-target --plot-doclim 0.5 20 --plot-ylim 0 5 --plot-param \
-  --breakpoint ruptures
-```
-
 ### Resuming an interrupted run
 The result of each bam is saved in `checkpoints/` of the run folder as soon as it is done. If the run is killed, or some bams could not be read (they are listed in `<prefix>_failed_bams.txt` and in a warning at the end), run the same command with `--resume` and the run folder:
 ```bash
 ardu coverage -b bamlist.txt -n reference -r ace1.bed -o AgambR --resume ArDuRun-AgambR-2026-11-18
 ```
-Bams with a checkpoint are not read again; the others are processed, then all tables and figures are written as in a single run (same tables, in the order of the bam list). The options are saved in `run_settings.json` (input files by content), and a resume is refused if any option that changes the result of a bam differs; `-t`, `--warn-zero`, `--gc-warn` and `--mutation` may change. With `--norm-random`, the windows of `_norm_windows.bed` are reused. `--mutation` counts are read again from every bam at the end of each run.
+Bams with a checkpoint are not read again; the others are processed, then all tables and figures are written as in a single run. A resume is refused if an option that changes the result of a bam differs from the first run.
 
 ### Arguments
 
@@ -243,7 +235,7 @@ Bams with a checkpoint are not read again; the others are processed, then all ta
 | `-o, --outfile` | Prefix for output file names. | |
 | **GC check and random normalisation windows** | | |
 | `--fasta` | Reference fasta (indexed) of the bams. Writes `_gc.tsv` with the GC of each locus and of the normalisation, and warns when they differ by more than `--gc-warn` points. | `None` |
-| `--gc-warn` | GC difference (percentage points) above which a locus is flagged. At 55-60% GC, depth changes by about 0.5% per point in a typical library and up to 5% in a steep one. | `3` |
+| `--gc-warn` | GC difference (percentage points) above which a locus is flagged. | `3` |
 | `--norm-random` | Normalise on N random windows instead of a locus (needs `--fasta`). The windows are written to `_norm_windows.bed`; pass that file to `-n` to reuse them. | `None` |
 | `--norm-size` | Size (bp) of the random windows. | `1000` |
 | `--norm-gc` | `match`: keep windows within 2 GC points of the median GC of the loci; `any`: no GC selection. | `match` |
@@ -255,7 +247,7 @@ Bams with a checkpoint are not read again; the others are processed, then all ta
 | **Read filters** | | |
 | `--min-mapq` | Minimum mapping quality of reads counted in depth and mutation counts. Lower it for loci with identical paralog copies in the reference, whose reads get MAPQ 0. | `20` |
 | `--min-baseq` | Minimum base quality counted in depth and mutation counts. | `13` |
-| `--exclude-zero-depth` | Leave bases with depth 0 out of the mean, median, sd, RCN and its interval. By default they count as 0, so a locus with more than half of its bases uncovered gets a median, and an RCN, of 0. CovBases is the same in both modes. | `False` |
+| `--exclude-zero-depth` | Leave bases with depth 0 out of the mean, median, sd, RCN and its interval. By default they count as 0, so a locus with more than half of its bases uncovered gets a median, and an RCN, of 0. | `False` |
 | **Coverage QC** | | |
 | `--min-cov` | Depth of the `PctMinCov` field (percentage of the locus bases at this depth or more) and of `_region_qc.tsv`. | `3` |
 | `--warn-zero` | Flag a region of `_region_qc.tsv` with at least this percentage of its bases at depth 0, and warn when a locus of several regions has one: an uncovered exon is hidden in the median of the whole locus. | `50` |
@@ -298,7 +290,7 @@ Bams with a checkpoint are not read again; the others are processed, then all ta
 | `-bkp, --breakpoint` | Breakpoint detection method: `ruptures` or `rollingaverage`. | `None` |
 | `--bkp-slw` | Window size for rolling-average detection (bp). | `1000` |
 | `--bkp-nb` | Expected number of breakpoints (ruptures). | `2` |
-| `--bkp-pen` | Find the number of breakpoints with a penalty instead of `--bkp-nb` (also for the pooled breakpoints of `--plot-pooled`, each sample scaled by its own noise). ruptures then runs on the mean normalised depth per bin (`--plot-bin`, else 500 bp), keeping a breakpoint when it lowers the cost by more than this value times the noise variance times log(number of bins), so the same value works whatever the depth, noise and region length. Each breakpoint is then placed at base level within 5 bins. About 10 suits depth data (both ace-1 examples: 2 and 4 breakpoints within 300 bp of their junctions); lower values find smaller steps. | `None` |
+| `--bkp-pen` | Find the number of breakpoints with a penalty instead of `--bkp-nb` (also for the pooled breakpoints of `--plot-pooled`). The same value works whatever the depth, noise and region length; about 10 suits depth data, lower values find smaller steps. | `None` |
 | `--bkp-model` | ruptures cost model. | `l2` |
 | `--bkp-algo` | ruptures algorithm. | `BottomUp` |
 | `--bkp-threshold` | Shift threshold for rolling-average method. | `0.5` |
@@ -324,10 +316,7 @@ The mutation file has six tab-separated columns: chromosome, start, stop (1-base
 AgamP4_2R	3492074	3492076	ace-1	G119S	forward
 ```
 
-How the copies are shared:
-- The locus has RCN x 2 copies (RCN x 1 with `--haploid all`). It counts as duplicated above `--dup-rcn` copies per expected copy; below that, it keeps its ploidy, so an RCN of 1.3 gives 2 copies, not 3. Without `-c`, every locus is taken as not duplicated.
-- An amino acid gets copies when it has at least `--min-reads` reads and at least half a copy's share of them, 0.5 / copies (or `--min-frac` if higher). This keeps a single resistant copy in a highly amplified sample (12.5% of the reads at 4 copies) while leaving out sequencing errors.
-- The copies are shared in proportion to the sum of reads by largest reminder, so they always add up to the total.
+How the copies are shared: the locus has RCN x 2 copies (RCN x 1 with `--haploid all`), or keeps its ploidy below `--dup-rcn`, and these copies are shared between the amino acids in proportion to their reads, leaving out those with fewer than `--min-reads` reads.
 
 ### Arguments
 
@@ -388,7 +377,7 @@ Full junction-evidence pipeline. Uses the breakpoints tsv from `ardu coverage` t
 
 #### Insert sizes
 
-Pairs are taken from the reads overlapping each breakpoint window (`-e`), keeping primary alignments that pass the mapping quality and flag filters, with the mate on the same chromosome. Each pair is counted once. The insert is the distance between the 5' ends of the two mates (the fragment length for a normal pair), computed from the mate CIGAR (`MC` tag, or `TLEN` without it), and the orientation is FR, RF, FF or RR.
+Pairs are taken from the reads overlapping each breakpoint window (`-e`), with the mate on the same chromosome, and classed by orientation (FR, RF, FF or RR).
 
 #### Kinds of evidence
 
@@ -405,43 +394,31 @@ ArDu looks for four kinds of evidence in a window of `-e` bp on each side of eac
 
 **Why junction reads are checked.** The string search has no position and no mapping quality: any read holding the two sequences counts, wherever it comes from. When a breakpoint lies in or next to a repeat (eg a transposable element), soits softclips are mostly repeat sequence, and reads from every other copy of the repeat match them. A junction read only counts when it passes two checks:
 
-1. **Position.** Its two parts align in the two windows, the left part ending in one and the right part starting in the other, each at least 30 bp with at most 10% mismatches (the sample may differ from the reference), and the read switches from one to the other at one point: each alignment, carried on over the other part, has at least 25% mismatches there. A read of a repeat copy matches one window along its whole length and fails. The outer ends of the read may stay unaligned, as in a local alignment, and up to 10 bases may be inserted at the junction. With microhomology the junction is placed at its leftmost possible point, so all reads of a junction give the same coordinates. The geometry also gives the SV type: a left part ending before the start of the right part is a deletion, after it a tandem duplication.
+1. **Position.** Its two parts align in the two windows, the left part ending in one and the right part starting in the other, and the read switches cleanly from one to the other at the junction. A read of a repeat copy matches one window along its whole length and fails.
 2. **Unique placement** (with `--blast`). BLAST against the genome puts the best hit of each part at that place, and every hit elsewhere scores below 90% of it.
 
 `junction_reads` counts the reads found by the search, `junction_reads_verified` those that pass the position check and `junction_reads_unique` those that also pass BLAST.
 
 #### Joining breakpoints
 
-Two breakpoints are **joined** when their split reads, bridging pairs and unique verified junction reads reach `--min-support` (default 2); each read counts once, so a split read that is also a junction read is not counted twice. A pair that falls short of this is still joined when the **consensus** of its verified junction reads passes the same two checks (with MAFFT, see below): a junction inside a repeat that no single read crosses may still be crossed by the consensus, which is longer than a read. Only joined pairs are refined, called and plotted, so with more than two breakpoints (complex rearrangements, or a duplication with a deletion inside a copy) the steps in depth that are not junctions are not reported as SVs.
+Two breakpoints are **joined** when their split reads, bridging pairs and unique verified junction reads reach `--min-support` (default 2), or when the consensus of their verified junction reads passes the same checks (see Junction sequence). Only joined pairs are refined, called and plotted.
 Without `--pairs`, every pair of breakpoints within a locus is tested and only the joined ones are reported; ArDu prints them as `--pairs` to reuse. With `--pairs`, every requested pair is reported, with `joined` and `support` columns, and a warning for those not joined.
 
-The refined breakpoints come from the junction most split reads support, the junction most unique verified junction reads give, the verified consensus, or the position with the most softclips in each window; `refined_by` says which (`split_reads`, `junction_reads`, `junction_contig`, `softclips`). The **SV type and size** come from the side of the clips at the refined breakpoints: left clips at the left breakpoint and right clips at the right one make a tandem duplication (size from first to last duplicated base), the opposite a deletion (size of the deleted segment). `--sv-type` overrides it; with softclips only, the bridging pair orientation decides.
+The refined breakpoints and the SV type come from the best read evidence; `refined_by` says which (`split_reads`, `junction_reads`, `junction_contig`, `softclips`). `--sv-type` overrides the type.
 
 When no read evidence joins two breakpoints that the depth puts at the edges of a duplication, the junction may lie in sequence that short reads cannot cross (a repeat longer than the reads and the library insert); such a structure rests on the DoC alone.
 
 For each pair, the evidence is gathered in `*_junction_summary.tsv`: split reads, junction reads (found, verified, unique), softclips per window and bridging pairs with their orientation, median and expected insert, the expected insert using the refined size.
 
-`*_segments.tsv` gives, for each locus with two breakpoints or more, the median depth of each segment between consecutive breakpoints (refined ones when joined, else predicted) and of the flanks outside them (`--segment-flank`, default 10 kb), relative to the mean of the two flanks, and the percentage of its bases at depth 0. The medians are taken over the covered bases only: mapping holes and repeats inside a duplication would otherwise pull it towards 0 (in the Culex strain Ducos almost 25%% of the duplicated segment depth is 0, and the median over all bases gave 1.8 instead of 2.6). Wider flanks (e.g. `--segment-flank 150000`) give a better and more reliable scale.
+`*_segments.tsv` gives, for each locus with two breakpoints or more, the median depth of each segment between consecutive breakpoints and of the flanks (`--segment-flank`, default 10 kb), relative to the flanks, over the covered bases only. Wider flanks (e.g. `--segment-flank 150000`) give a more reliable scale.
 
-With `--plot-evidence`, every locus with a joined deletion or tandem duplication also gets recap figure: the depth of each segment between breakpoints relative to the flanks, drawn to scale on the genome axis, with the breakpoints as dashed guides numbered as in the breakpoint and junction tables. Neighbouring segments within 0.2 of each other are drawn on the same level (but their values stay in `_segments.tsv`). Segments with >=30% of their bases at depth 0 are drawn as a grey dotted line, and the title says so when the flanks are in that situation. With `--loci` (the BED of `ardu coverage`) the target gene named after the locus is drawn below, and with `--mutation` (chromosome, position, [name]) the mutation position will be plotted. With `--gff`, every gene of the annotation in the window is drawn too, with its `--gff-feature` (CDS by default) as boxes and a number, named in a legend under the figure (by its name or, with `--gff-label product`, the product of its CDS). `--chrom-map` renames the gff chromosomes to those of the bams, as in `ardu regions`.
-
-`--report` gathers the same evidence in one pdf per sample and locus, one kind of evidence per page for every joined pair: structure (the recap figure), softclips at both breakpoints, bridging pair inserts, junction read alignment and junction consensus.
-
-`--plot-evidence` also draws one figure per sample and joined breakpoint pair: for a deletion or a tandem duplication, the depth profile of the locus as in the overview figure (depth of each segment relative to the flanks, to scale, with the numbered breakpoints and the genes of `--loci`, `--gff` and `--mutation`), or a schematic of the reference and the sample (not to scale) when the locus has fewer than 3 segments; the softclips at both breakpoints (left and right clips stacked, with the predicted and refined positions) and the bridging pair inserts, with the call and its evidence in the title.
+With `--plot-evidence`, each joined pair gets an evidence figure: the depth profile of the locus (each segment relative to the flanks, to scale, with the numbered breakpoints and the genes of `--loci`, `--gff` and `--mutation`), the softclips at both breakpoints, the bridging pair inserts and, with `--junction` and MAFFT, the junction read alignment and consensus. Each locus also gets the depth profile alone (`_overview.png`). `--report` gathers the same evidence in one pdf per sample and locus, one kind of evidence per page.
 
 #### Junction sequence
 
-With `--junction` and [MAFFT](https://mafft.cbrc.jp/alignment/software/) installed, the split reads and the verified junction reads of each breakpoint pair are aligned with MAFFT and their consensus reconstructs the junction sequence; junction reads that fail the position check are left out, since in a repeat they would turn the consensus into that of the repeat. The junction is placed from the split reads and the verified read. The consensus is then checked like a junction read. `--max-align-reads` (default 200) control the threshold number of reads aligned per pair, split reads first.
+With `--junction` and [MAFFT](https://mafft.cbrc.jp/alignment/software/) installed, the split reads and the verified junction reads of each breakpoint pair are aligned with MAFFT, and their consensus reconstructs the junction sequence. Given a reference (`--reference`, or the `--blast` one), it also gives the bases inserted at the junction and any microhomology.
 
-Given a reference (`--reference`, or the `--blast` one), the reads are added onto the junction expected from the refined breakpoints (`--addfragments`), which gives the bases inserted at the junction, the identity of the consensus with the expected junction, and possibl microhomologies. Inserted sequences longer than the library's read size will not be shown.
 All outputs are written to a `junctions/` subdirectory inside the existing `ArDuRun-*` output folder.
-
-```bash
-ardu junctions -b bamlist.txt -i ArDuRun-run1-DATE/run1_breakpoints.tsv \
-  -s 30 -e 1000 --pairs 1-2 --junction \
-  --blast reference.fa --plot-insert --plot-softclip \
-  -o JunctionTest
-```
 
 ### Arguments
 
@@ -492,7 +469,7 @@ ardu junctions -b bamlist.txt -i ArDuRun-run1-DATE/run1_breakpoints.tsv \
 | `*_{sample}_softclip_dist.png` | Softclip pileups, left and right clips stacked, with predicted and refined breakpoint positions. |
 | `*_{sample}_{locus}_report.pdf` | Evidence report, one page per kind of evidence (if `--report` used). |
 | `*_{sample}_{locus}_overview.png` | For a locus with a joined deletion or tandem duplication: depth of each segment relative to the flanks, to scale, with numbered breakpoints, the target gene and marked positions (if `--plot-evidence` used). |
-| `*_{sample}_{locus}_1-2_evidence.png` | Softclips at both breakpoints and bridging pair inserts, with the SV call and its evidence (if `--plot-evidence` used). |
+| `*_{sample}_{locus}_1-2_evidence.png` | Depth profile of the locus, softclips at both breakpoints, bridging pair inserts and the junction read alignment, with the SV call and its evidence (if `--plot-evidence` used). |
 
 ---
 
@@ -565,7 +542,7 @@ All outputs from `ardu coverage` are written to a timestamped directory. A secon
 
 | File | Description |
 |---|---|
-| `*_coverage.tsv` | Per-locus coverage statistics, one semicolon-packed field per sample. Format: `uDoC;sdDoC;medDoC;CovBases;PctMinCov;RCN`, followed by `;RCN_low;RCN_high` with `--rcn-ci`. PctMinCov is the percentage of the locus bases at `--min-cov` or more. The `# Format:` header line names the fields; `ardu parse` and `ardu genotype` find them by name, so files from before PctMinCov still work. RCN is written with 4 decimals. The header gives the date and the run time. |
+| `*_coverage.tsv` | Per-locus coverage statistics, one semicolon-packed field per sample. Format: `uDoC;sdDoC;medDoC;CovBases;PctMinCov;RCN`, followed by `;RCN_low;RCN_high` with `--rcn-ci`. PctMinCov is the percentage of the locus bases at `--min-cov` or more. |
 | `*_qc_zero_depth.png` | Per locus, the % of bases at depth 0 in each sample (dot, with the median) and the number of samples with more than 0, 10 and 50% at depth 0. Made with two samples or more; random normalisation windows left out. |
 | `*_failed_bams.txt` | Bams that could not be read in this run (missing from the tables); `--resume` retries them. |
 | `checkpoints/`, `run_settings.json` | The result of each bam and the options of the run, read by `--resume`. |
@@ -635,9 +612,9 @@ The choice of reference is critical. A wide range of genomic intervals can be us
 
 RCN is the median depth of the locus divided by the median depth of the normalisation locus, so it counts copies per copy of the normalisation locus. With a single copy gene of a diploid genome as reference, RCN = 1 means two copies per cell; multiply by two for copies per diploid cell. Use `--rcn-ci` to judge whether a value differs from 1.
 
-**GC content.** PCR during library preparation makes depth depend on the GC of the fragments, and the shape of that dependence differs between libraries: some lose depth in GC-rich sequence, others gain. When a locus and its reference differ in GC, RCN carries that bias, and it differs between samples. Exons are GC-rich (in AgamP4, median 53% GC against 45% for the genome), so a GC-rich reference gene can be off for typical targets. Give `--fasta` to get the GC of every locus in `_gc.tsv`, with a warning above `--gc-warn` points. GC is measured on the regions padded by 100 bp, since the fragments covering a base mostly overlap its close neighbours. Small differences can matter in a strongly biased library: in the most biased of 55 *An. gambiae* libraries, ace-1 and its reference differ by 3.6 points, and the RCN was 50% higher than with random windows matched to ace-1 (2.25 against 1.50).
+**GC content.** PCR during library preparation makes depth depend on the GC of the fragments, differently in each library. When a locus and its reference differ in GC, RCN carries that bias, and it differs between samples. Exons are GC-rich, so a GC-rich reference gene can be off for typical targets. Give `--fasta` to get the GC of every locus in `_gc.tsv`, with a warning above `--gc-warn` points.
 
-**Random windows as reference.** `--norm-random 1000` replaces the reference locus by 1,000 windows of 1 kb drawn at random, away from the loci (`--norm-margin`) and from `--norm-exclude`, and matched to the median GC of the loci. A window falling in a duplication or deletion barely moves the median over 1,000 windows. Restrict them with `--norm-chroms` to the autosomes: a reference on a sex chromosome halves its depth in the heterogametic sex and doubles every RCN (in *An. gambiae* males, the ace-1 RCN against an X-linked gene came out at 3.5 to 4.8, against 1.4 to 2.3 with autosomal windows). The windows cost about 5 s per bam. To compare runs, reuse the same windows: `-n ArDuRun-run1-<date>/run1_norm_windows.bed`.
+**Random windows as reference.** `--norm-random 1000` replaces the reference locus by 1,000 windows of 1 kb drawn at random, away from the loci and matched to their median GC; a window falling in a CNV barely moves the median. Restrict them with `--norm-chroms` to the autosomes: a reference on a sex chromosome halves its depth in the heterogametic sex and doubles every RCN. To compare runs, reuse the same windows: `-n ArDuRun-run1-<date>/run1_norm_windows.bed`.
 
 Reads in identical paralog copies present in the reference get MAPQ 0 and are dropped by the default `--min-mapq 20`, which flattens the depth of such duplications. Lower `--min-mapq` (e.g. to 0) when the reference contains both copies.
 
