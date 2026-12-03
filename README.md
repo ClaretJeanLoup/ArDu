@@ -78,7 +78,7 @@ The inputs are in `examples/ace1/`: the reads of this sample over AgamP4_2R:3.30
 cd examples/ace1
 ardu coverage -b bamlist.txt -n reference -r ace1.bed -o ArduExampleRun \
   --plot png --plot-interval ace1plot.bed --plot-slw 2500 --plot-bin 500 \
-  --plot-target --plot-doclim 0.5 20 --plot-ylim 0 10 --plot-param \
+  --plot-target --plot-doclim 0.5 20 --plot-ylim 0 5 --plot-param \
   --breakpoint ruptures
 ```
 
@@ -221,7 +221,7 @@ DoC analysis across target loci, normalisation by a reference region, optional p
 ```bash
 ardu coverage -b bamlist.txt -n reference -r ace1.bed -o AgambR \
   --plot png --plot-interval ace1plot.bed --plot-slw 2500 --plot-bin 500 \
-  --plot-target --plot-doclim 0.5 20 --plot-ylim 0 10 --plot-param \
+  --plot-target --plot-doclim 0.5 20 --plot-ylim 0 5 --plot-param \
   --breakpoint ruptures
 ```
 
