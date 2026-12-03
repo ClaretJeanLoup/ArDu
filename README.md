@@ -11,7 +11,7 @@ ArDu is now a proper Python package with six subcommands:
 | `ardu coverage` | Depth-of-coverage analysis, normalisation, copy number estimation, breakpoint detection |
 | `ardu genotype` | Amino acids at known codons, and their copies in duplicated loci |
 | `ardu softclips` | Extract soft-clipped sequences around breakpoints, run BLAST |
-| `ardu junctions` | Junction-read detection, bridging pairs, insert-size and softclip plots |
+| `ardu junctions` | Junction evidence (split reads, bridging pairs, verified junction reads), junction sequence, insert-size and softclip plots |
 | `ardu parse` | Extract individual metric columns from a coverage tsv |
 
 ## Table of contents
@@ -372,7 +372,7 @@ ardu softclips -b bamlist.txt -i run1_breakpoints.tsv -o run1 \
 Full junction-evidence pipeline. Uses the breakpoints tsv from `ardu coverage` to:
 1. Extract soft-clipped sequences around each breakpoint
 2. Detect bridging read pairs (mates mapping at different breakpoints)
-3. Optionally find spanning reads: single reads whose sequence crosses the junction (using an Aho-Corasick automaton)
+3. Optionally find junction reads (reads holding softclip sequences of two breakpoints, by Aho-Corasick string search) and verify that they cross the junction
 4. Optionally run BLAST on all extracted softclips
 5. Summarise and plot the insert size of read pairs, and plot softclip pileups
 
@@ -382,17 +382,52 @@ Pairs are taken from the reads overlapping each breakpoint window (`-e`), keepin
 
 The library insert is the median of the proper FR pairs. A pair is discordant when it is not FR or is more than 4 SD (from the MAD) above the library insert. With `--pairs`, the discordant pairs joining two breakpoints are compared with the insert expected for the SV: `S + L` in FR for a deletion of size `S`, `|L - S|` in RF for a tandem duplication (`L`, the library insert). Bridging pairs need windows wider than the library insert, so use a large `-e` (e.g. 1000).
 
-#### Junction evidence
+#### Kinds of evidence
 
-Two breakpoints are **joined** when the split reads and bridging pairs between them (or the junction reads, without split reads) reach `--min-support` (default 2). Only joined pairs are refined, called and plotted, so with more than two breakpoints (complex rearrangements, or a duplication with a deletion inside a copy) the steps in depth that are not junctions are not reported as SVs.
+A deletion or a tandem duplication fuses two places of the reference. That fusion point is the **junction**: its sequence is not in the reference, so the reads that cross it align in pieces, or not at all. For a tandem duplication, the end of copy 1 (breakpoint B) is fused to the start of copy 2 (breakpoint A):
+
+```
+reference:     ----A==========B----
+duplication:   ----A==========B|A==========B----
+                               ^ junction (B fused to A)
+```
+
+ArDu looks for four kinds of evidence in a window of `-e` bp on each side of each predicted breakpoint:
+
+| Evidence | What it is | What it shows |
+|---|---|---|
+| **Softclip** | The end of a read that the aligner could not place (`S` in the CIGAR), at least `-s` bp long. | Something happens at this position, but not where the other side of the junction is. |
+| **Split read** | A read the aligner placed in two pieces: its primary alignment clipped in one window, its supplementary alignment (`SA` tag, passing the mapping quality filter) clipped in the other. | The two breakpoints are joined, and where, to the base. |
+| **Bridging pair** | A discordant pair with one mate in each window, whose orientation or insert does not fit the reference: RF for a tandem duplication, FR with an insert longer than the library for a deletion. | The two breakpoints are joined, but not the junction sequence. Needs windows wider than the library insert. |
+| **Junction read** (`--junction`) | A read that holds a softclip sequence from each of the two windows, found by exact string search (Aho-Corasick) among the reads of the region and the unmapped reads. | Nominates reads that cross the junction, including those the aligner left unplaced or unsplit. Counted only once verified (below). |
+
+The softclip sequences collected at each breakpoint are the sequence of the other side of the junction: a read aligned at A and clipped there carries, in its clip, the sequence that precedes the junction, which comes from B. So in a junction read the part that matches a clip collected at A aligns near B, and the other way round:
+
+```
+junction read:   BBBBBBB[ clip from A ][ clip from B ]AAAAAAA
+                 aligns upstream of B  |  aligns downstream of A
+                                junction point
+```
+
+**Why junction reads are checked.** The string search has no position and no mapping quality: any read holding the two sequences counts, wherever it comes from. When a breakpoint lies in or next to a repeat (a transposable element, say), its softclips are mostly repeat sequence, and reads from every other copy of the repeat match them; a pair can then gather thousands of junction reads with no split read and no bridging pair. A junction read only counts when it passes two checks:
+
+1. **Position.** Its two parts align in the two windows, the left part ending in one and the right part starting in the other, each at least 30 bp with at most 10% mismatches (the sample may differ from the reference), and the read switches from one to the other at one point: each alignment, carried on over the other part, has at least 25% mismatches there. A read of a repeat copy matches one window along its whole length and fails. The outer ends of the read may stay unaligned, as in a local alignment, and up to 10 bases may be inserted at the junction. With microhomology the junction is placed at its leftmost possible point, so all reads of a junction give the same coordinates. The geometry also gives the SV type: a left part ending before the start of the right part is a deletion, after it a tandem duplication.
+2. **Unique placement** (with `--blast`). BLAST against the genome puts the best hit of each part at that place, and every hit elsewhere scores below 90% of it.
+
+`junction_reads` counts the reads found by the search, `junction_reads_verified` those that pass the position check and `junction_reads_unique` those that also pass BLAST.
+
+#### Joining breakpoints
+
+Two breakpoints are **joined** when their split reads, bridging pairs and unique verified junction reads reach `--min-support` (default 2); each read counts once, so a split read that is also a junction read is not counted twice. A pair that falls short is still joined when the **consensus** of its verified junction reads passes the same two checks (with MAFFT, see below): a junction inside a repeat that no single read crosses may still be crossed by the consensus, which is longer than a read. Only joined pairs are refined, called and plotted, so with more than two breakpoints (complex rearrangements, or a duplication with a deletion inside a copy) the steps in depth that are not junctions are not reported as SVs.
 
 - Without `--pairs`, every pair of breakpoints within a locus is tested and only the joined ones are reported; ArDu prints them as `--pairs` to reuse.
 - With `--pairs`, every requested pair is reported, with `joined` and `support` columns, and a warning for those not joined.
 
-For each pair, the evidence is gathered in `*_junction_summary.tsv`:
-- **split reads**: primary alignments clipped in one window whose supplementary alignment (`SA` tag) is clipped in the other. The junction most of them support gives the refined breakpoints; without split reads, the position with the most softclips in each window is used.
-- **SV type and size** from the side of the clips: left clips at the left breakpoint and right clips at the right one make a tandem duplication (size from first to last duplicated base), the opposite makes a deletion (size of the deleted segment). `--sv-type` overrides it; without split reads, the bridging pair orientation decides.
-- **junction reads** (with `--junction`), **softclips** per window and **bridging pairs** with their orientation, median and expected insert, the expected insert using the refined size.
+The refined breakpoints come, in this order, from the junction most split reads support, the junction most unique verified junction reads give, the verified consensus, or the position with the most softclips in each window; `refined_by` says which (`split_reads`, `junction_reads`, `junction_contig`, `softclips`). The **SV type and size** come from the side of the clips at the refined breakpoints: left clips at the left breakpoint and right clips at the right one make a tandem duplication (size from first to last duplicated base), the opposite a deletion (size of the deleted segment). `--sv-type` overrides it; with softclips only, the bridging pair orientation decides.
+
+When no read evidence joins two breakpoints that the depth puts at the edges of a duplication, the junction may lie in sequence that short reads cannot cross (a repeat longer than the reads and the library insert); such a structure rests on the depth alone.
+
+For each pair, the evidence is gathered in `*_junction_summary.tsv`: split reads, junction reads (found, verified, unique), softclips per window and bridging pairs with their orientation, median and expected insert, the expected insert using the refined size.
 
 `*_segments.tsv` gives, for each locus with two breakpoints or more, the median depth of each segment between consecutive breakpoints (refined ones when joined, else predicted) and of the flanks outside them (`--segment-flank`, default 10 kb), relative to the mean of the two flanks, and the percentage of its bases at depth 0. The medians are taken over the covered bases only: mapping holes and repeats inside a duplication would otherwise pull it towards 0 (in the Culex strain Ducos, 24% of the duplicated segment is at depth 0, and the median over all bases gave 1.8 instead of 2.6). Wider flanks (e.g. `--segment-flank 150000`) give a steadier scale.
 
@@ -404,7 +439,7 @@ With `--plot-evidence`, every locus with a joined deletion or tandem duplication
 
 #### Junction sequence
 
-With `--junction` and `--plot-evidence`, and [MAFFT](https://mafft.cbrc.jp/alignment/software/) installed, the junction reads and the split reads of each breakpoint pair are aligned with MAFFT (L-INS-i) and their consensus reconstructs the junction sequence. The junction is placed from the split reads, whose clip boundary in each read is known.
+With `--junction` and [MAFFT](https://mafft.cbrc.jp/alignment/software/) installed, the split reads and the verified junction reads of each breakpoint pair are aligned with MAFFT (L-INS-i) and their consensus reconstructs the junction sequence; junction reads that fail the position check are left out, since in a repeat they would turn the consensus into that of the repeat. The junction is placed from the split reads and the verified reads, whose junction point in each read is known. The consensus is then checked like a junction read (`consensus_verified`, with the length of its two anchors in `consensus_anchors`). `--max-align-reads` (default 200) caps the reads aligned per pair, split reads first, since MAFFT time grows much faster than the number of reads.
 
 Given a reference (`--reference`, or the `--blast` one), the reads are added onto the junction expected from the refined breakpoints (`--addfragments`), which gives the bases inserted at the junction, the identity of the consensus with the expected junction, and the microhomology (bases found on both sides, which leave the exact breakpoint ambiguous within them). Long inserted sequences show only as far as the reads cover them.
 
@@ -428,15 +463,16 @@ ardu junctions -b bamlist.txt -i ArDuRun-run1-DATE/run1_breakpoints.tsv \
 | `-o, --output` | Output prefix (written inside `junctions/` in the ArDuRun directory). | |
 | `-s, --size` | Minimum soft-clip length to extract (bp). | `30` |
 | `-e, --extension` | Region to search around each breakpoint (bp). | `30` |
-| `--blast` | Reference genome fasta; triggers BLAST and hit filtering. | `None` |
+| `--blast` | Reference genome fasta; triggers BLAST of the softclips and hit filtering, and the unique placement check of the junction reads. | `None` |
 | `--pairs` | Restrict analysis to specific breakpoint pairs, e.g. `--pairs 1-2 3-4`. | `None` |
-| `--junction` | Find reads whose sequence physically spans the breakpoint junction. | `False` |
+| `--junction` | Search the junction reads (reads holding a softclip sequence of each window) and verify them against the reference; with MAFFT, align them with the split reads. | `False` |
 | `--junction-fastq` | Write spanning reads as fastq instead of fasta. | `False` |
 | `--sv-type` | SV type used for the expected insert of bridging pairs: `auto`, `deletion` or `duplication`. `auto` picks the type the pair orientations support (FR: deletion, RF: tandem duplication), which assumes the SV is longer than the library insert. | `auto` |
 | `--plot-insert` | Plot insert-size distributions. | `False` |
 | `--plot-softclip` | Plot softclip pileup per breakpoint, left and right clips stacked, with predicted and refined positions. | `False` |
-| `--plot-evidence` | Plot softclips at both breakpoints and the bridging pair inserts of each breakpoint pair, with the evidence summary. With `--junction` and MAFFT, also align the junction reads. | `False` |
-| `--min-support` | Split reads plus bridging pairs (junction reads without split reads) needed to join two breakpoints and call an SV. | `2` |
+| `--plot-evidence` | Plot softclips at both breakpoints and the bridging pair inserts of each breakpoint pair, with the evidence summary and, with `--junction` and MAFFT, the junction read alignment. | `False` |
+| `--min-support` | Split reads, bridging pairs and unique verified junction reads needed to join two breakpoints and call an SV (see Joining breakpoints). | `2` |
+| `--max-align-reads` | Reads aligned with MAFFT per breakpoint pair, split reads first, then a fixed subset of the verified junction reads; 0 aligns them all. | `200` |
 | `--segment-flank` | Length of the flanks outside the first and last breakpoints that segment depths are compared with (bp). | `10000` |
 | `--reference` | Indexed reference fasta for the expected junction and microhomology. Defaults to the `--blast` reference. | `None` |
 | `--report` | Write one pdf per sample and locus with one kind of evidence per page (structure, softclips, insert sizes, junction read alignment, junction consensus). | `False` |
@@ -453,8 +489,8 @@ ardu junctions -b bamlist.txt -i ArDuRun-run1-DATE/run1_breakpoints.tsv \
 | File | Description |
 |---|---|
 | `*_bridging_pairs.tsv` | Discordant read pairs with one mate in each of two breakpoint windows of the same locus, each pair listed once. Contains bam file, locus, read name, positions of both mates, insert size, orientation, proper pair flag and breakpoint bridge. |
-| `*_junction_summary.tsv` | One row per sample and breakpoint pair: predicted and refined breakpoints (with clip side and source), SV type and size, split reads, junction reads, softclips per breakpoint, bridging pairs with orientation, median and expected insert; with a reference, the microhomology; with the alignment, reads aligned, consensus length, depth and lowest agreement around the junction, inserted bases and identity with the expected junction. |
-| `*_{sample}_{locus}_1-2_junction_alignment.txt` | Junction and split reads stacked under their consensus, with the junction marked. |
+| `*_junction_summary.tsv` | One row per sample and breakpoint pair: predicted and refined breakpoints (with clip side and source), SV type and size, split reads, junction reads (found, verified, unique), softclips per breakpoint, bridging pairs with orientation, median and expected insert; with a reference, the microhomology; with the alignment, reads aligned, consensus length, depth and lowest agreement around the junction, inserted bases, identity with the expected junction, and whether the consensus passes the junction check (`consensus_verified`, `consensus_anchors`). |
+| `*_{sample}_{locus}_1-2_junction_alignment.txt` | Split reads and verified junction reads stacked under their consensus, with the junction marked. |
 | `*_{sample}_{locus}_1-2_junction_msa.fasta` | The MAFFT alignment, with the consensus (and the expected junction with a reference). |
 | `*_segments.tsv` | Median depth over the covered bases of each segment between consecutive breakpoints and of the flanks, relative to the flanks, and the % of bases at depth 0. |
 | `*_insert_summary.tsv` | Per bam (and `pooled`): the library insert (median, quartiles and MAD of proper FR pairs), then n, median and quartiles of the bridging pairs per breakpoint pair (with `--pairs`) or of the discordant pairs per breakpoint, by orientation, with the SV type and expected insert. |
@@ -462,7 +498,7 @@ ardu junctions -b bamlist.txt -i ArDuRun-run1-DATE/run1_breakpoints.tsv \
 | `*.tsv` | Per-read softclip details (position, CIGAR, mate position, insert size). |
 | `*_BLAST_results.txt` | Raw BLAST output (if `--blast` used). |
 | `*_BLAST_filtered_pairs.txt` | BLAST hits filtered to cross-breakpoint mappings. |
-| `{sample}_{locus}_1-2_junction_reads.fasta` | Reads spanning the junction (if `--junction` used). |
+| `{sample}_{locus}_1-2_junction_reads.fasta` | Junction reads found by the softclip search, before verification (if `--junction` used). |
 | `*_{sample}_insert_dist.png` | Insert sizes of the bridging (or discordant) pairs, stacked by orientation, with the expected insert. |
 | `*_{sample}_softclip_dist.png` | Softclip pileups, left and right clips stacked, with predicted and refined breakpoint positions. |
 | `*_{sample}_{locus}_report.pdf` | Evidence report, one page per kind of evidence (if `--report` used). |
